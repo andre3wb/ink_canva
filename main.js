@@ -1,6 +1,9 @@
 "use strict";
 /*
- * Ink Canvas v2.2.2 – Handschrift-Notizen mit S Pen für Obsidian
+ * Ink Canvas v2.2.4 – Handschrift-Notizen mit S Pen für Obsidian
+ * Neu in v2.2.4:
+ * - PDF-Ausdrucke lassen sich direkt auf der Leinwand in 90°-Schritten drehen (links/rechts),
+ *   inkl. Speicherung, Rückgängig/Wiederholen, Seitenteilung und PNG-Export.
  * Neu in v2.2.2 / v2.2.0:
  * 1. Textblock- & Tabellen-Funktion (Tippen auf der Leinwand):
  *    - Neues Werkzeug „Textblock“ (T-Icon in der Toolbar) zum Einfügen und Bearbeiten von Textfeldern
@@ -68,6 +71,17 @@ const r2 = (v) => Math.round(v * 100) / 100;
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const uid = () => Math.random().toString(36).slice(2, 10);
 const cloneTable = (tbl) => (Array.isArray(tbl) ? tbl.map((row) => (Array.isArray(row) ? row.map((c) => String(c || "")) : [])) : null);
+const normRot = (r) => {
+  const n = Number(r);
+  if (!Number.isFinite(n)) return 0;
+  return ((Math.round(n / 90) * 90) % 360 + 360) % 360;
+};
+const effectivePdfAspect = (rawAsp, rot) => {
+  const a = rawAsp > 0 ? rawAsp : 1.414;
+  return normRot(rot) % 180 !== 0 ? 1 / a : a;
+};
+const computePdfTotalRotation = (pageRotate, rot) =>
+  (((Number(pageRotate) || 0) + normRot(rot)) % 360 + 360) % 360;
 const newDoc = (bg) => ({
   v: 1,
   bg: bg || "grid",
@@ -663,6 +677,8 @@ class InkView extends TextFileView {
       pdfs: d.pdfs.map((p) => {
         const o = { id: p.id, path: p.path, x: r1(p.x), y: r1(p.y), w: r1(p.w) };
         if (p.page != null) o.pg = p.page;
+        const rot = normRot(p.rot);
+        if (rot) o.r = rot;
         return o;
       }),
     };
@@ -721,6 +737,7 @@ class InkView extends TextFileView {
       d.pdfs = (j.pdfs || []).map((p) => ({
         id: p.id || uid(), path: p.path, x: p.x || 0, y: p.y || 0, w: p.w || PAGE_W,
         page: Number.isInteger(p.pg) ? p.pg : null,
+        rot: normRot(p.r != null ? p.r : p.rot),
       }));
       d.links = (j.links || []).map((l) => ({
         id: l.id || uid(), path: l.path, x: l.x || 0, y: l.y || 0, w: l.w || CARD_W,
@@ -1360,18 +1377,19 @@ class InkView extends TextFileView {
   entryLayout(e) {
     const d = this.docs.get(e.path);
     if (!d || d.state !== "ok") return null;
-    if (e._lay && e._lw === e.w && e._ld === d && e._lp === e.page) return e._lay;
+    const rot = normRot(e.rot);
+    if (e._lay && e._lw === e.w && e._ld === d && e._lp === e.page && e._lr === rot) return e._lay;
     const pages = [];
     let y = 0;
     if (e.page != null) {
       const safeIdx = clamp(e.page, 0, Math.max(0, d.asp.length - 1));
-      const h = e.w * (d.asp[safeIdx] || 1.414);
+      const h = e.w * effectivePdfAspect(d.asp[safeIdx], rot);
       pages.push({ idx: safeIdx, y: 0, h });
       y = h;
     } else {
       const gap = (PAGE_GAP * e.w) / PAGE_W;
       for (let i = 0; i < d.asp.length; i++) {
-        const h = e.w * d.asp[i];
+        const h = e.w * effectivePdfAspect(d.asp[i], rot);
         pages.push({ idx: i, y, h });
         y += h + gap;
       }
@@ -1381,6 +1399,7 @@ class InkView extends TextFileView {
     e._lw = e.w;
     e._ld = d;
     e._lp = e.page;
+    e._lr = rot;
     return e._lay;
   }
 
@@ -1396,8 +1415,9 @@ class InkView extends TextFileView {
   requestPage(e, idx) {
     const d = this.docs.get(e.path);
     if (!d || d.state !== "ok") return null;
+    const rot = normRot(e.rot);
     const bucket = clamp(Math.round((e.w / PAGE_W) * 4) / 4, 0.25, 4);
-    const key = e.path + "|" + idx + "|" + bucket;
+    const key = e.path + "|" + idx + "|" + rot + "|" + bucket;
     const c = this.pageCache.get(key);
     if (c) {
       this.pageCache.delete(key);
@@ -1405,7 +1425,7 @@ class InkView extends TextFileView {
       return c;
     }
     let fallback = null;
-    const prefix = e.path + "|" + idx + "|";
+    const prefix = e.path + "|" + idx + "|" + rot + "|";
     for (const [k, v] of this.pageCache) if (k.startsWith(prefix)) fallback = v;
     if (this.scaling || this.pending.has(key)) return fallback;
 
@@ -1414,9 +1434,10 @@ class InkView extends TextFileView {
     (async () => {
       try {
         const pg = await d.pdf.getPage(idx + 1);
-        const vp0 = pg.getViewport({ scale: 1 });
+        const totalRot = computePdfTotalRotation(pg.rotate, rot);
+        const vp0 = pg.getViewport({ scale: 1, rotation: totalRot });
         const pxW = Math.min(3600, PAGE_W * bucket * this.plugin.settings.pdfQuality);
-        const vp = pg.getViewport({ scale: pxW / vp0.width });
+        const vp = pg.getViewport({ scale: pxW / vp0.width, rotation: totalRot });
         const cv = document.createElement("canvas");
         cv.width = Math.max(1, Math.floor(vp.width));
         cv.height = Math.max(1, Math.floor(vp.height));
@@ -1440,7 +1461,7 @@ class InkView extends TextFileView {
     const d = this.doc;
     let x = 0;
     if (d.pdfs.length) x = Math.max(...d.pdfs.map((p) => p.x + p.w)) + 100;
-    const entry = { id: uid(), path: file.path, x, y: 0, w: PAGE_W, page: null };
+    const entry = { id: uid(), path: file.path, x, y: 0, w: PAGE_W, page: null, rot: 0 };
     try {
       await this.ensureDoc(file.path);
     } catch (e) {
@@ -1533,6 +1554,7 @@ class InkView extends TextFileView {
           target._lw = null;
           target._ld = null;
           target._lp = null;
+          target._lr = null;
         } else if (targetType === "viewer") {
           target.page = 0;
           this.refreshViewerDom(target);
@@ -1655,6 +1677,7 @@ class InkView extends TextFileView {
       y: Math.round(vw.y),
       w: PAGE_W,
       page: pageIdx,
+      rot: 0,
     };
     this.doc.pdfs.push(entry);
     this.pushUndo({ t: "pdfadd", entry });
@@ -2170,8 +2193,9 @@ class InkView extends TextFileView {
     const e = s.entry;
     const lay = this.entryLayout(e);
     if (!lay || lay.pages.length < 2) return;
+    const rot = normRot(e.rot);
     const list = lay.pages.map((p) => ({
-      id: uid(), path: e.path, x: e.x, y: e.y + p.y, w: e.w, page: p.idx,
+      id: uid(), path: e.path, x: e.x, y: e.y + p.y, w: e.w, page: p.idx, rot,
     }));
     const i = this.doc.pdfs.indexOf(e);
     if (i < 0) return;
@@ -2180,6 +2204,28 @@ class InkView extends TextFileView {
     this.sel = null;
     new Notice("PDF in " + list.length + " Einzelseiten aufgeteilt.");
     this.changed();
+  }
+
+  rotatePdfEntry(entry, deltaDeg) {
+    if (!entry) return;
+    const oldRot = normRot(entry.rot);
+    const newRot = normRot(oldRot + deltaDeg);
+    if (newRot === oldRot) return;
+    entry.rot = newRot;
+    entry._lay = null;
+    entry._lr = null;
+    this.pushUndo({ t: "pdfrot", entry, oldRot, newRot });
+    if (this.sel && this.sel.entry === entry) {
+      this.sel.strokes = this.strokesInEntry(entry);
+    }
+    new Notice(`PDF-Ausdruck gedreht (${newRot}°)`);
+    this.changed();
+  }
+
+  rotatePdfSelection(deltaDeg) {
+    if (this.sel && this.sel.entry) {
+      this.rotatePdfEntry(this.sel.entry, deltaDeg);
+    }
   }
 
   /* ----- Ansicht / Navigation ----- */
@@ -2358,6 +2404,7 @@ class InkView extends TextFileView {
           a.target._lw = null;
           a.target._ld = null;
           a.target._lp = null;
+          a.target._lr = null;
           this.ensureDoc(nextPath).then(() => this.invalidateStatic()).catch(() => {});
         } else if (a.targetType === "viewer") {
           a.target.page = nextPage || 0;
@@ -2366,6 +2413,11 @@ class InkView extends TextFileView {
         }
         break;
       }
+      case "pdfrot":
+        a.entry.rot = normRot(reverse ? a.oldRot : a.newRot);
+        a.entry._lay = null;
+        a.entry._lr = null;
+        break;
       case "ungroup":
         if (reverse) {
           const i = d.pdfs.indexOf(a.list[0]);
@@ -2489,6 +2541,8 @@ class InkView extends TextFileView {
       else if (this.sel && this.sel.entry) this.openPdfLink(this.sel.entry);
       else if (this.sel && this.sel.viewer) this.openPdfLink(this.sel.viewer);
     });
+    this.btnRotateLeft = mkBtn(this.contextGroup, "rotate-ccw", "PDF-Ausdruck 90° nach links drehen", () => this.rotatePdfSelection(-90));
+    this.btnRotateRight = mkBtn(this.contextGroup, "rotate-cw", "PDF-Ausdruck 90° nach rechts drehen", () => this.rotatePdfSelection(90));
     this.btnUngroup = mkBtn(this.contextGroup, "ungroup", "PDF in Einzelseiten aufteilen", () => this.ungroupSelection());
     this.btnShrink = mkBtn(this.contextGroup, "minimize-2", "Verkleinern", () => this.scaleSelection(1 / 1.12));
     this.btnGrow = mkBtn(this.contextGroup, "maximize-2", "Vergrößern", () => this.scaleSelection(1.12));
@@ -2802,6 +2856,7 @@ class InkView extends TextFileView {
       const isTextTarget = Boolean(s.text);
       const canDup = Boolean(isTextTarget || (!s.entry && !s.link && !s.viewer && s.strokes.length));
       const isPdfTarget = Boolean(s.link || s.entry || s.viewer);
+      const isEntryTarget = Boolean(s.entry);
       const lay = s.entry ? this.entryLayout(s.entry) : null;
       const canUngroup = Boolean(s.entry && s.entry.page == null && lay && lay.pages.length > 1);
 
@@ -2812,6 +2867,8 @@ class InkView extends TextFileView {
       }
       this.btnChangePdf.classList.toggle("is-hidden", !isPdfTarget);
       this.btnOpenLink.classList.toggle("is-hidden", !isPdfTarget);
+      this.btnRotateLeft.classList.toggle("is-hidden", !isEntryTarget);
+      this.btnRotateRight.classList.toggle("is-hidden", !isEntryTarget);
       this.btnDup.classList.toggle("is-hidden", !canDup);
       this.btnUngroup.classList.toggle("is-hidden", !canUngroup);
     }
@@ -3041,7 +3098,7 @@ class InkView extends TextFileView {
         ctx.fillStyle = "#ffffff";
         ctx.fillRect(e.x, py, e.w, p.h);
         let img = null;
-        if (p.h * v.z >= 150) img = this.requestPage(e, p.idx);
+        if (Math.max(e.w, p.h) * v.z >= 150) img = this.requestPage(e, p.idx);
         if (img) ctx.drawImage(img, e.x, py, e.w, p.h);
         ctx.strokeStyle = "#cfd4dc";
         ctx.lineWidth = 1 / v.z;
@@ -3314,6 +3371,20 @@ class InkView extends TextFileView {
             .setIcon("external-link")
             .onClick(() => this.openPdfLink(target))
         );
+        if (hitP) {
+          menu.addItem((mi) =>
+            mi
+              .setTitle("90° nach links drehen")
+              .setIcon("rotate-ccw")
+              .onClick(() => this.rotatePdfEntry(hitP, -90))
+          );
+          menu.addItem((mi) =>
+            mi
+              .setTitle("90° nach rechts drehen")
+              .setIcon("rotate-cw")
+              .onClick(() => this.rotatePdfEntry(hitP, 90))
+          );
+        }
         menu.addSeparator();
         menu.addItem((mi) =>
           mi
@@ -4430,10 +4501,12 @@ class InkView extends TextFileView {
       const d = this.docs.get(e.path);
       const lay = this.entryLayout(e);
       if (!d || !lay) continue;
+      const rot = normRot(e.rot);
       for (const p of lay.pages) {
         const pg = await d.pdf.getPage(p.idx + 1);
-        const vp0 = pg.getViewport({ scale: 1 });
-        const vp = pg.getViewport({ scale: (e.w * s) / vp0.width });
+        const totalRot = computePdfTotalRotation(pg.rotate, rot);
+        const vp0 = pg.getViewport({ scale: 1, rotation: totalRot });
+        const vp = pg.getViewport({ scale: (e.w * s) / vp0.width, rotation: totalRot });
         const tmp = document.createElement("canvas");
         tmp.width = Math.max(1, Math.ceil(vp.width));
         tmp.height = Math.max(1, Math.ceil(vp.height));
@@ -4651,6 +4724,30 @@ class InkPlugin extends Plugin {
       },
     });
     this.addCommand({
+      id: "rotate-pdf-left",
+      name: "PDF-Ausdruck 90° nach links drehen",
+      checkCallback: (checking) => {
+        const v = this.getActiveInk();
+        if (!v) return false;
+        const target = (v.sel && v.sel.entry) || (v.doc.pdfs.length === 1 ? v.doc.pdfs[0] : null);
+        if (!target) return false;
+        if (!checking) v.rotatePdfEntry(target, -90);
+        return true;
+      },
+    });
+    this.addCommand({
+      id: "rotate-pdf-right",
+      name: "PDF-Ausdruck 90° nach rechts drehen",
+      checkCallback: (checking) => {
+        const v = this.getActiveInk();
+        if (!v) return false;
+        const target = (v.sel && v.sel.entry) || (v.doc.pdfs.length === 1 ? v.doc.pdfs[0] : null);
+        if (!target) return false;
+        if (!checking) v.rotatePdfEntry(target, 90);
+        return true;
+      },
+    });
+    this.addCommand({
       id: "toggle-eraser",
       name: "Handschrift: Zwischen Stift und Radierer wechseln",
       checkCallback: (checking) => {
@@ -4733,5 +4830,5 @@ class InkPlugin extends Plugin {
   async saveSettings() { await this.saveData(this.settings); }
 }
 
-InkPlugin._test = { recognizeShape, rdp, scaleStrokes, pointInPoly, shiftStrokes, strokeHitSegment, segSegDistSq };
+InkPlugin._test = { recognizeShape, rdp, scaleStrokes, pointInPoly, shiftStrokes, strokeHitSegment, segSegDistSq, normRot, effectivePdfAspect, computePdfTotalRotation };
 module.exports = InkPlugin;

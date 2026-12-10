@@ -1,6 +1,12 @@
-# Ink Canvas (S Pen) v2.2.2 – Handschrift, Textblöcke & Tabellen in Obsidian
+# Ink Canvas (S Pen) v2.2.4 – Handschrift, Textblöcke & Tabellen in Obsidian
 
-Handschrift-Notizen auf einer **unendlichen Leinwand** wie in OneNote, optimiert für den **Samsung Galaxy S Pen**. Neu in v2.2.2 / v2.2.0: **Textblöcke & Tabellen zum Tippen** direkt auf der Leinwand sowie ein **ultra-flüssiger S-Pen-Radierer** sowohl im Hover als auch beim Aufsetzen/Ziehen auf dem Display mit sofortiger Rückschaltung auf den Stift beim Loslassen.
+Handschrift-Notizen auf einer **unendlichen Leinwand** wie in OneNote, optimiert für den **Samsung Galaxy S Pen**. Neu in v2.2.4: **PDF-Ausdrucke drehen** (90° nach links/rechts) direkt über die Kontext-Toolbar, das Rechtsklick-Menü oder die Befehlspalette.
+
+## Neu in Version 2.2.4
+
+- **PDF-Ausdrucke drehen (90° links / rechts):**
+  - Ausgewählte PDF-Seiten-Ausdrucke können über die Kontext-Toolbar (Links/Rechts-Drehen-Buttons), das Rechtsklick-Kontextmenü oder die Obsidian-Befehlspalette in 90°-Schritten gedreht werden.
+  - Die Drehung wird in der `.ink`-Datei gespeichert, unterstützt Rückgängig/Wiederholen (Undo/Redo), bleibt beim Aufteilen in Einzelseiten erhalten und wird beim PNG-Export berücksichtigt.
 
 ## Neu in Version 2.2.2 (S-Pen Display-Kontakt & Hover Fix)
 
